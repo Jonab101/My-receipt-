@@ -1,0 +1,344 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#171426">
+
+  <title>Smart Receipt Editor</title>
+
+  <meta name="description" content="Smart Receipt Editor - AI-powered document scanning, recognition and editing workspace.">
+
+  <link rel="stylesheet" href="style.css">
+
+  <!-- Fabric.js: interactive document canvas -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/6.7.1/index.min.js"></script>
+
+  <!-- Tesseract.js: text recognition -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+
+  <!-- PDF.js: PDF document rendering -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs" type="module"></script>
+
+  <!-- PDF export library -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+
+  <!-- Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+
+<body>
+
+  <div class="app-shell">
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar" id="sidebar">
+
+      <div class="brand">
+        <div class="brand-icon">
+          <i data-lucide="scan-text"></i>
+        </div>
+
+        <div>
+          <h2>Smart Receipt</h2>
+          <span>EDITOR STUDIO</span>
+        </div>
+      </div>
+
+      <div class="sidebar-label">WORKSPACE</div>
+
+      <nav class="navigation">
+        <button class="nav-item active" data-tab="editor">
+          <i data-lucide="layout-dashboard"></i>
+          <span>Editor</span>
+        </button>
+
+        <button class="nav-item" data-tab="documents">
+          <i data-lucide="files"></i>
+          <span>My Documents</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <div class="help-card">
+          <i data-lucide="shield-check"></i>
+          <strong>Your documents</strong>
+          <p>Original uploads remain unchanged during editing.</p>
+        </div>
+
+        <div class="version">SMART RECEIPT EDITOR · V1.0</div>
+      </div>
+
+    </aside>
+
+    <!-- MAIN AREA -->
+    <main class="main-content">
+
+      <!-- TOP HEADER -->
+      <header class="topbar">
+
+        <button class="icon-button mobile-menu" id="menuToggle" aria-label="Open menu">
+          <i data-lucide="menu"></i>
+        </button>
+
+        <div class="page-heading">
+          <h1>Document Editor</h1>
+          <p>Scan, recognise and edit your documents.</p>
+        </div>
+
+        <div class="top-actions">
+          <span class="system-status">
+            <span class="status-dot"></span>
+            System ready
+          </span>
+
+          <button class="primary-button" id="uploadButton">
+            <i data-lucide="upload"></i>
+            <span>Upload Document</span>
+          </button>
+        </div>
+
+      </header>
+
+      <!-- EDITOR CONTENT -->
+      <section class="workspace">
+
+        <!-- TOOLBAR -->
+        <div class="toolbar">
+
+          <div class="toolbar-group">
+            <button class="tool-button active" id="selectTool" title="Select">
+              <i data-lucide="mouse-pointer-2"></i>
+              <span>Select</span>
+            </button>
+
+            <button class="tool-button" id="textTool" title="Add text">
+              <i data-lucide="type"></i>
+              <span>Text</span>
+            </button>
+
+            <button class="tool-button" id="redactTool" title="Redact">
+              <i data-lucide="eraser"></i>
+              <span>Redact</span>
+            </button>
+          </div>
+
+          <div class="toolbar-divider"></div>
+
+          <div class="toolbar-group">
+            <button class="tool-button" id="undoButton" title="Undo">
+              <i data-lucide="undo-2"></i>
+            </button>
+
+            <button class="tool-button" id="redoButton" title="Redo">
+              <i data-lucide="redo-2"></i>
+            </button>
+          </div>
+
+          <div class="toolbar-divider"></div>
+
+          <div class="toolbar-group zoom-controls">
+            <button class="tool-button" id="zoomOut" title="Zoom out">
+              <i data-lucide="minus"></i>
+            </button>
+
+            <span id="zoomLevel">100%</span>
+
+            <button class="tool-button" id="zoomIn" title="Zoom in">
+              <i data-lucide="plus"></i>
+            </button>
+          </div>
+
+        </div>
+
+        <!-- EDITOR BODY -->
+        <div class="editor-layout">
+
+          <!-- CANVAS SECTION -->
+          <section class="canvas-section">
+
+            <div class="canvas-heading">
+              <div>
+                <strong id="documentName">Untitled document</strong>
+                <span id="documentInfo">No document uploaded</span>
+              </div>
+
+              <button class="icon-button" id="rotateButton" title="Rotate document">
+                <i data-lucide="rotate-cw"></i>
+              </button>
+            </div>
+
+            <div class="canvas-scroll-area" id="canvasScrollArea">
+
+              <div class="empty-state" id="emptyState">
+
+                <div class="upload-illustration">
+                  <i data-lucide="file-up"></i>
+                </div>
+
+                <h2>Upload your document</h2>
+
+                <p>
+                  Start by uploading a receipt, invoice or other document.
+                  Your document will appear here.
+                </p>
+
+                <button class="primary-button" id="emptyUploadButton">
+                  <i data-lucide="upload"></i>
+                  Choose a document
+                </button>
+
+                <div class="supported-formats">
+                  Supported formats: JPG, PNG, PDF
+                </div>
+
+              </div>
+
+              <div class="document-stage" id="documentStage" hidden>
+
+                <canvas id="editorCanvas"></canvas>
+
+              </div>
+
+            </div>
+
+            <!-- EDITED COPY LABEL AREA -->
+            <div class="edited-copy-area" id="editedCopyArea" hidden>
+
+              <div class="edited-copy-divider"></div>
+
+              <span class="edited-copy-label">
+                EDITED COPY
+              </span>
+
+            </div>
+
+            <div class="canvas-footer">
+              <span id="canvasStatus">Waiting for document</span>
+
+              <span>
+                <i data-lucide="mouse-pointer-2"></i>
+                Select an object to edit
+              </span>
+            </div>
+
+          </section>
+
+          <!-- PROPERTIES PANEL -->
+          <aside class="properties-panel">
+
+            <div class="panel-header">
+              <h3>Properties</h3>
+              <span class="panel-indicator">EDITOR</span>
+            </div>
+
+            <div class="panel-content">
+
+              <div class="property-empty" id="propertyEmpty">
+
+                <div class="property-icon">
+                  <i data-lucide="mouse-pointer-click"></i>
+                </div>
+
+                <strong>No element selected</strong>
+
+                <p>
+                  Select an editable element on your document
+                  to see its properties here.
+                </p>
+
+              </div>
+
+              <div id="propertyControls" hidden>
+
+                <div class="property-section">
+                  <label>Element text</label>
+                  <textarea id="elementText" rows="3" placeholder="Select a text element"></textarea>
+                </div>
+
+                <div class="property-section">
+                  <label>Font family</label>
+                  <select id="fontFamily">
+                    <option value="Arial">Arial</option>
+                    <option value="Helvetica">Helvetica</option>
+                    <option value="Times New Roman">Times New Roman</option>
+                    <option value="Georgia">Georgia</option>
+                    <option value="Courier New">Courier New</option>
+                  </select>
+                </div>
+
+                <div class="property-section">
+                  <label>Font size</label>
+                  <input type="number" id="fontSize" min="1" max="200" value="16">
+                </div>
+
+                <div class="property-section">
+                  <label>Text colour</label>
+                  <div class="color-control">
+                    <input type="color" id="textColor" value="#222222">
+                    <span id="textColorValue">#222222</span>
+                  </div>
+                </div>
+
+                <div class="property-section">
+                  <label>Background colour</label>
+                  <div class="color-control">
+                    <input type="color" id="backgroundColor" value="#ffffff">
+                    <span id="backgroundColorValue">#FFFFFF</span>
+                  </div>
+                </div>
+
+                <div class="property-section">
+                  <label>Text alignment</label>
+                  <select id="textAlignment">
+                    <option value="left">Left</option>
+                    <option value="center">Center</option>
+                    <option value="right">Right</option>
+                  </select>
+                </div>
+
+              </div>
+
+              <div class="panel-divider"></div>
+
+              <div class="document-tools">
+                <h4>Document tools</h4>
+
+                <button class="secondary-button" id="scanButton" disabled>
+                  <i data-lucide="scan-text"></i>
+                  Scan document
+                </button>
+
+                <button class="secondary-button" id="downloadButton" disabled>
+                  <i data-lucide="download"></i>
+                  Export document
+                </button>
+
+              </div>
+
+            </div>
+
+          </aside>
+
+        </div>
+
+      </section>
+
+    </main>
+
+  </div>
+
+  <!-- HIDDEN FILE INPUT -->
+  <input
+    type="file"
+    id="fileInput"
+    accept="image/png,image/jpeg,image/webp,application/pdf"
+    hidden
+  >
+
+  <!-- APPLICATION SCRIPT -->
+  <script type="module" src="app.js"></script>
+
+</body>
+</html>
