@@ -1,18 +1,27 @@
 
 /* =========================================================
    SMART RECEIPT EDITOR
-   Application Engine — Version 1.0
+   Application Engine — Version 1.1
+   Transparent Corrections Edition
    ========================================================= */
 
 import {
   Canvas,
   FabricImage,
+  FabricObject,
   IText,
+  Textbox,
   Rect
 } from "https://esm.sh/fabric@6.7.1";
 
 import * as pdfjsLib from
   "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs";
+
+/* =========================================================
+   FABRIC CUSTOM PROPERTIES
+   ========================================================= */
+
+FabricObject.customProperties = ["data"];
 
 /* =========================================================
    DOM ELEMENTS
@@ -74,6 +83,8 @@ let historyIndex = -1;
 let historyTimer = null;
 let restoringHistory = false;
 
+let correctionPanel = null;
+
 const MAX_CANVAS_WIDTH = 1100;
 const MAX_CANVAS_HEIGHT = 1500;
 
@@ -88,12 +99,16 @@ function initializeEditor() {
   if (editor) return;
 
   editor = new Canvas("editorCanvas", {
+
     width: 800,
     height: 1000,
+
     backgroundColor: "#ffffff",
+
     preserveObjectStacking: true,
     selection: true,
     uniformScaling: true
+
   });
 
   editor.on("selection:created", handleSelection);
@@ -129,8 +144,10 @@ fileInput.addEventListener("change", async event => {
   if (!file) return;
 
   if (!validateFile(file)) {
+
     fileInput.value = "";
     return;
+
   }
 
   try {
@@ -142,9 +159,13 @@ fileInput.addEventListener("change", async event => {
     let sourceCanvas;
 
     if (file.type === "application/pdf") {
+
       sourceCanvas = await renderPDF(file);
+
     } else {
+
       sourceCanvas = await renderImage(file);
+
     }
 
     originalDocument = sourceCanvas;
@@ -155,6 +176,7 @@ fileInput.addEventListener("change", async event => {
     documentLoaded = true;
 
     documentName.textContent = file.name;
+
     documentInfo.textContent =
       `${sourceCanvas.width} × ${sourceCanvas.height} pixels`;
 
@@ -188,23 +210,32 @@ fileInput.addEventListener("change", async event => {
 function validateFile(file) {
 
   const allowedTypes = [
+
     "image/jpeg",
     "image/png",
     "image/webp",
     "application/pdf"
+
   ];
 
   if (!allowedTypes.includes(file.type)) {
+
     showToast("Please upload a JPG, PNG, WebP or PDF.");
+
     return false;
+
   }
 
   if (file.size > MAX_FILE_SIZE) {
+
     showToast("File is too large. Maximum size is 20MB.");
+
     return false;
+
   }
 
   return true;
+
 }
 
 /* =========================================================
@@ -216,9 +247,13 @@ async function renderImage(file) {
   const bitmap = await createImageBitmap(file);
 
   const scale = Math.min(
+
     1,
+
     MAX_CANVAS_WIDTH / bitmap.width,
+
     MAX_CANVAS_HEIGHT / bitmap.height
+
   );
 
   const output = document.createElement("canvas");
@@ -229,16 +264,21 @@ async function renderImage(file) {
   const context = output.getContext("2d");
 
   context.drawImage(
+
     bitmap,
+
     0,
     0,
+
     output.width,
     output.height
+
   );
 
   bitmap.close();
 
   return output;
+
 }
 
 /* =========================================================
@@ -252,23 +292,33 @@ async function renderPDF(file) {
   const bytes = await file.arrayBuffer();
 
   const pdf = await pdfjsLib.getDocument({
+
     data: new Uint8Array(bytes)
+
   }).promise;
 
   const page = await pdf.getPage(1);
 
   const viewport = page.getViewport({
+
     scale: 2
+
   });
 
   const scale = Math.min(
+
     1,
+
     MAX_CANVAS_WIDTH / viewport.width,
+
     MAX_CANVAS_HEIGHT / viewport.height
+
   );
 
   const finalViewport = page.getViewport({
+
     scale: 2 * scale
+
   });
 
   const output = document.createElement("canvas");
@@ -279,18 +329,23 @@ async function renderPDF(file) {
   const context = output.getContext("2d");
 
   await page.render({
+
     canvas: output,
     canvasContext: context,
     viewport: finalViewport
+
   }).promise;
 
   if (pdf.numPages > 1) {
+
     showToast(
-      "First PDF page loaded. Additional pages will be supported in a later update."
+      "First PDF page loaded. Additional pages will be supported later."
     );
+
   }
 
   return output;
+
 }
 
 /* =========================================================
@@ -304,8 +359,10 @@ async function displayDocument(sourceCanvas) {
   editor.clear();
 
   editor.setDimensions({
+
     width: sourceCanvas.width,
     height: sourceCanvas.height
+
   });
 
   editor.backgroundColor = "#ffffff";
@@ -315,11 +372,15 @@ async function displayDocument(sourceCanvas) {
   const image = await FabricImage.fromURL(imageURL);
 
   image.set({
+
     left: 0,
     top: 0,
+
     selectable: false,
     evented: false,
+
     hoverCursor: "default"
+
   });
 
   editor.backgroundImage = image;
@@ -327,16 +388,23 @@ async function displayDocument(sourceCanvas) {
   editor.renderAll();
 
   currentZoom = Math.min(
+
     1,
+
     650 / sourceCanvas.width,
+
     850 / sourceCanvas.height
+
   );
 
   editor.setZoom(currentZoom);
 
   editor.setDimensions({
+
     width: sourceCanvas.width * currentZoom,
+
     height: sourceCanvas.height * currentZoom
+
   });
 
   editor.calcOffset();
@@ -356,8 +424,11 @@ async function scanDocument() {
   if (!originalDocument || scanInProgress) return;
 
   if (!window.Tesseract) {
+
     showToast("Text recognition library could not load.");
+
     return;
+
   }
 
   scanInProgress = true;
@@ -366,7 +437,7 @@ async function scanDocument() {
 
   updateStatus("Scanning document...");
 
-  showToast("AI text recognition started.");
+  showToast("Text recognition started.");
 
   try {
 
@@ -377,17 +448,23 @@ async function scanDocument() {
     }
 
     const result = await ocrWorker.recognize(
+
       originalDocument.toDataURL("image/png")
+
     );
 
     const words = result.data.words || [];
 
     const recognisedWords = words.filter(word => {
+
       return (
+
         word.text &&
         word.text.trim() &&
         word.confidence >= 40
+
       );
+
     });
 
     for (const word of recognisedWords) {
@@ -424,9 +501,13 @@ async function scanDocument() {
         objectCaching: false,
 
         data: {
+
           type: "ocr-region",
+
           recognisedText: word.text,
+
           confidence: word.confidence
+
         }
 
       });
@@ -440,11 +521,15 @@ async function scanDocument() {
     saveHistory();
 
     updateStatus(
+
       `${recognisedWords.length} text regions recognised`
+
     );
 
     showToast(
+
       `Scan complete. ${recognisedWords.length} text regions found.`
+
     );
 
   } catch (error) {
@@ -466,6 +551,164 @@ async function scanDocument() {
 }
 
 /* =========================================================
+   CORRECTION PANEL
+   ========================================================= */
+
+function createCorrectionPanel() {
+
+  if (correctionPanel) return;
+
+  correctionPanel = document.createElement("div");
+
+  correctionPanel.id = "correctionPanel";
+
+  correctionPanel.style.cssText = `
+
+    margin-top:18px;
+
+    padding:15px;
+
+    border:1px solid #d9c9f5;
+
+    border-radius:12px;
+
+    background:#faf7ff;
+
+    display:none;
+
+  `;
+
+  correctionPanel.innerHTML = `
+
+    <h3 style="
+      margin:0 0 8px;
+      color:#542078;
+      font-size:16px;
+    ">
+
+      Add a Correction
+
+    </h3>
+
+    <p style="
+      font-size:12px;
+      color:#666;
+      line-height:1.5;
+    ">
+
+      The original text remains unchanged.
+      Your correction will appear separately
+      and be clearly labelled.
+
+    </p>
+
+    <label style="
+      display:block;
+      margin:12px 0 5px;
+      font-size:13px;
+    ">
+
+      Original recognised text
+
+    </label>
+
+    <input
+
+      id="originalRecognisedText"
+
+      readonly
+
+      style="
+        width:100%;
+        padding:10px;
+        border:1px solid #ddd;
+        border-radius:7px;
+        background:#eee;
+        box-sizing:border-box;
+      "
+
+    >
+
+    <label style="
+      display:block;
+      margin:12px 0 5px;
+      font-size:13px;
+    ">
+
+      Your correction
+
+    </label>
+
+    <textarea
+
+      id="correctionInput"
+
+      rows="3"
+
+      placeholder="Enter your corrected information..."
+
+      style="
+        width:100%;
+        padding:10px;
+        border:1px solid #ccc;
+        border-radius:7px;
+        resize:vertical;
+        box-sizing:border-box;
+      "
+
+    ></textarea>
+
+    <button
+
+      id="addCorrectionButton"
+
+      type="button"
+
+      style="
+        width:100%;
+        padding:12px;
+        margin-top:12px;
+        background:#542078;
+        color:white;
+        border:0;
+        border-radius:8px;
+        font-weight:bold;
+        cursor:pointer;
+      "
+
+    >
+
+      Add Clearly Labelled Correction
+
+    </button>
+
+    <p style="
+      font-size:11px;
+      color:#777;
+      margin-bottom:0;
+      line-height:1.5;
+    ">
+
+      Corrections are separate annotations.
+      They do not overwrite the original receipt.
+
+    </p>
+
+  `;
+
+  propertyControls.appendChild(correctionPanel);
+
+  $("addCorrectionButton").addEventListener(
+
+    "click",
+
+    addCorrection
+
+  );
+
+}
+
+/* =========================================================
    SELECTION SYSTEM
    ========================================================= */
 
@@ -480,11 +723,14 @@ function handleSelection(event) {
   propertyEmpty.hidden = true;
   propertyControls.hidden = false;
 
+  createCorrectionPanel();
+
   const type = object.data?.type;
 
   if (type === "ocr-region") {
 
-    elementText.value = object.data.recognisedText;
+    elementText.value =
+      object.data.recognisedText || "";
 
     elementText.readOnly = true;
 
@@ -495,11 +741,22 @@ function handleSelection(event) {
     backgroundColor.disabled = true;
     textAlignment.disabled = true;
 
+    $("originalRecognisedText").value =
+      object.data.recognisedText || "";
+
+    $("correctionInput").value = "";
+
+    correctionPanel.style.display = "block";
+
     showToast(
-      "OCR text recognised. Use annotations for corrections."
+
+      "Recognised text selected. Enter your correction below."
+
     );
 
   } else {
+
+    correctionPanel.style.display = "none";
 
     elementText.readOnly = false;
 
@@ -523,7 +780,17 @@ function clearSelection() {
   propertyEmpty.hidden = false;
   propertyControls.hidden = true;
 
+  if (correctionPanel) {
+
+    correctionPanel.style.display = "none";
+
+  }
+
 }
+
+/* =========================================================
+   OBJECT PROPERTIES
+   ========================================================= */
 
 function loadObjectProperties(object) {
 
@@ -564,6 +831,12 @@ elementText.addEventListener("input", () => {
 
   selectedObject.set("text", elementText.value);
 
+  if (selectedObject.data?.type === "correction") {
+
+    selectedObject.data.correctedText = elementText.value;
+
+  }
+
   editor.renderAll();
 
 });
@@ -585,8 +858,11 @@ fontSize.addEventListener("change", () => {
   if (!isEditableAnnotation()) return;
 
   const value = Math.max(
+
     1,
+
     Math.min(200, Number(fontSize.value) || 16)
+
   );
 
   selectedObject.set("fontSize", value);
@@ -614,7 +890,10 @@ backgroundColor.addEventListener("input", () => {
 
   if (!isEditableAnnotation()) return;
 
-  selectedObject.set("backgroundColor", backgroundColor.value);
+  selectedObject.set(
+    "backgroundColor",
+    backgroundColor.value
+  );
 
   $("backgroundColorValue").textContent =
     backgroundColor.value.toUpperCase();
@@ -638,8 +917,17 @@ textAlignment.addEventListener("change", () => {
 function isEditableAnnotation() {
 
   return (
+
     selectedObject &&
-    selectedObject.data?.type === "annotation"
+
+    (
+
+      selectedObject.data?.type === "annotation" ||
+
+      selectedObject.data?.type === "correction"
+
+    )
+
   );
 
 }
@@ -649,10 +937,194 @@ function normalizeColor(color) {
   if (typeof color !== "string") return "#222222";
 
   if (/^#[0-9a-f]{6}$/i.test(color)) {
+
     return color;
+
   }
 
   return "#222222";
+
+}
+
+/* =========================================================
+   ADD TRANSPARENT CORRECTION
+   ========================================================= */
+
+function addCorrection() {
+
+  if (
+
+    !selectedObject ||
+
+    selectedObject.data?.type !== "ocr-region"
+
+  ) {
+
+    showToast("Please select recognised text first.");
+
+    return;
+
+  }
+
+  const originalText =
+    selectedObject.data.recognisedText || "";
+
+  const correctedText =
+    $("correctionInput").value.trim();
+
+  if (!correctedText) {
+
+    showToast("Please enter your correction.");
+
+    return;
+
+  }
+
+  const left = selectedObject.left;
+
+  const top =
+
+    selectedObject.top +
+
+    selectedObject.getScaledHeight() +
+
+    12;
+
+  const boxWidth = Math.max(
+
+    100,
+
+    Math.min(
+
+      Math.max(selectedObject.width * 2, 220),
+
+      originalDocument.width - left - 10
+
+    )
+
+  );
+
+  const correctionLabel = new IText(
+
+    "CORRECTION",
+
+    {
+
+      left: left + 8,
+      top: top + 7,
+
+      fontFamily: "Arial",
+      fontSize: 11,
+      fontWeight: "bold",
+
+      fill: "#7040a0",
+
+      selectable: true,
+      evented: true,
+
+      data: {
+
+        type: "correction-label",
+        originalText
+
+      }
+
+    }
+
+  );
+
+  const correction = new Textbox(
+
+    correctedText,
+
+    {
+
+      left: left + 8,
+      top: top + 25,
+
+      width: Math.max(80, boxWidth - 16),
+
+      fontFamily: "Arial",
+      fontSize: 15,
+
+      fill: "#29213a",
+
+      textAlign: "left",
+
+      editable: true,
+      selectable: true,
+      evented: true,
+
+      padding: 2,
+
+      data: {
+
+        type: "correction",
+
+        originalText,
+
+        correctedText,
+
+        clearlyLabelled: true
+
+      }
+
+    }
+
+  );
+
+  const boxHeight = Math.max(
+
+    65,
+
+    correction.height + 42
+
+  );
+
+  const correctionBackground = new Rect({
+
+    left,
+    top,
+
+    width: boxWidth,
+    height: boxHeight,
+
+    fill: "#fff8dc",
+
+    stroke: "#b58b35",
+    strokeWidth: 1.5,
+
+    selectable: true,
+    evented: true,
+
+    data: {
+
+      type: "correction-background",
+      originalText
+
+    }
+
+  });
+
+  editor.add(correctionBackground);
+
+  editor.add(correctionLabel);
+
+  editor.add(correction);
+
+  editor.setActiveObject(correction);
+
+  editor.renderAll();
+
+  saveHistory();
+
+  correctionPanel.style.display = "none";
+
+  showToast(
+
+   
+
+  );
 
 }
 
@@ -677,41 +1149,59 @@ function setMode(mode) {
   editor.renderAll();
 
   document.querySelectorAll(".tool-button").forEach(button => {
+
     button.classList.remove("active");
+
   });
 
   const activeButtons = {
+
     select: "selectTool",
+
     text: "textTool",
+
     redact: "redactTool"
+
   };
 
   $(activeButtons[mode])?.classList.add("active");
 
   updateStatus(
+
     mode === "select"
+
       ? "Selection mode"
+
       : mode === "text"
+
         ? "Annotation mode"
+
         : "Redaction mode"
+
   );
 
 }
 
 $("selectTool").addEventListener("click", () => {
+
   setMode("select");
+
 });
 
 $("textTool").addEventListener("click", () => {
+
   setMode("text");
 
   showToast("Tap the document to add an annotation.");
+
 });
 
 $("redactTool").addEventListener("click", () => {
+
   setMode("redact");
 
   showToast("Select an OCR region to redact it.");
+
 });
 
 /* =========================================================
@@ -744,10 +1234,16 @@ function handleCanvasClick(event) {
 
 }
 
+/* =========================================================
+   ADD ANNOTATION
+   ========================================================= */
+
 function addAnnotation(x, y) {
 
   const annotation = new IText(
+
     "Annotation",
+
     {
 
       left: x,
@@ -768,10 +1264,13 @@ function addAnnotation(x, y) {
       padding: 4,
 
       data: {
+
         type: "annotation"
+
       }
 
     }
+
   );
 
   editor.add(annotation);
@@ -790,6 +1289,10 @@ function addAnnotation(x, y) {
 
 }
 
+/* =========================================================
+   REDACTION
+   ========================================================= */
+
 function redactRegion(region) {
 
   const rectangle = new Rect({
@@ -797,8 +1300,8 @@ function redactRegion(region) {
     left: region.left,
     top: region.top,
 
-    width: region.width,
-    height: region.height,
+    width: region.getScaledWidth(),
+    height: region.getScaledHeight(),
 
     fill: "#000000",
 
@@ -808,7 +1311,11 @@ function redactRegion(region) {
     evented: true,
 
     data: {
-      type: "redaction"
+
+      type: "redaction",
+
+      originalText: region.data?.recognisedText || ""
+
     }
 
   });
@@ -894,21 +1401,30 @@ $("rotateButton").addEventListener("click", async () => {
   const context = rotated.getContext("2d");
 
   context.translate(
+
     rotated.width / 2,
+
     rotated.height / 2
+
   );
 
   context.rotate(Math.PI / 2);
 
   context.drawImage(
+
     originalDocument,
+
     -originalDocument.width / 2,
+
     -originalDocument.height / 2
+
   );
 
   originalDocument = rotated;
 
   await displayDocument(rotated);
+
+  resetHistory();
 
   saveHistory();
 
@@ -953,7 +1469,9 @@ function saveHistory() {
     history.push(state);
 
     if (history.length > 30) {
+
       history.shift();
+
     }
 
     historyIndex = history.length - 1;
@@ -975,7 +1493,9 @@ async function restoreHistory(index) {
   try {
 
     await editor.loadFromJSON(
+
       JSON.parse(history[index])
+
     );
 
     historyIndex = index;
@@ -999,7 +1519,9 @@ async function restoreHistory(index) {
 $("undoButton").addEventListener("click", () => {
 
   if (historyIndex > 0) {
+
     restoreHistory(historyIndex - 1);
+
   }
 
 });
@@ -1007,7 +1529,9 @@ $("undoButton").addEventListener("click", () => {
 $("redoButton").addEventListener("click", () => {
 
   if (historyIndex < history.length - 1) {
+
     restoreHistory(historyIndex + 1);
+
   }
 
 });
@@ -1020,20 +1544,43 @@ function sampleOriginalColour(x, y) {
 
   if (!originalDocument) return "#ffffff";
 
+  const safeX = Math.max(
+
+    0,
+
+    Math.min(originalDocument.width - 1, Math.round(x))
+
+  );
+
+  const safeY = Math.max(
+
+    0,
+
+    Math.min(originalDocument.height - 1, Math.round(y))
+
+  );
+
   const context = originalDocument.getContext("2d");
 
   const pixel = context.getImageData(
-    Math.round(x),
-    Math.round(y),
+
+    safeX,
+    safeY,
     1,
     1
+
   ).data;
 
   return (
+
     "#" +
+
     [...pixel.slice(0, 3)]
+
       .map(value => value.toString(16).padStart(2, "0"))
+
       .join("")
+
   );
 
 }
@@ -1045,12 +1592,14 @@ function sampleOriginalColour(x, y) {
 function createExportCanvas() {
 
   if (!editor || !originalDocument) {
+
     throw new Error("No document loaded.");
+
   }
 
-  const source = document.createElement("canvas");
-
   const padding = 65;
+
+  const source = document.createElement("canvas");
 
   source.width = editor.getWidth();
   source.height = editor.getHeight();
@@ -1060,23 +1609,26 @@ function createExportCanvas() {
   context.fillStyle = "#ffffff";
 
   context.fillRect(
+
     0,
     0,
     source.width,
     source.height
+
   );
 
-  // Render the complete editor, including overlays.
   const rendered = editor.toCanvasElement({
+
     multiplier: 1
+
   });
 
   context.drawImage(rendered, 0, 0);
 
-  // Leave a gap between the document and its label.
   const finalCanvas = document.createElement("canvas");
 
   finalCanvas.width = source.width;
+
   finalCanvas.height = source.height + padding + 35;
 
   const finalContext = finalCanvas.getContext("2d");
@@ -1084,22 +1636,28 @@ function createExportCanvas() {
   finalContext.fillStyle = "#ffffff";
 
   finalContext.fillRect(
+
     0,
     0,
     finalCanvas.width,
     finalCanvas.height
+
   );
 
   finalContext.drawImage(source, 0, 0);
 
-  // The edited-copy label is outside the document.
   finalContext.fillStyle = "#dedbe4";
 
   finalContext.fillRect(
+
     finalCanvas.width * 0.25,
+
     source.height + 32,
+
     finalCanvas.width * 0.5,
+
     1
+
   );
 
   finalContext.fillStyle = "#777184";
@@ -1109,9 +1667,13 @@ function createExportCanvas() {
   finalContext.textAlign = "center";
 
   finalContext.fillText(
+
     "EDITED COPY",
+
     finalCanvas.width / 2,
+
     source.height + 70
+
   );
 
   return finalCanvas;
@@ -1119,7 +1681,7 @@ function createExportCanvas() {
 }
 
 /* =========================================================
-   PNG AND JPG EXPORT
+   PNG EXPORT
    ========================================================= */
 
 $("downloadButton").addEventListener("click", async () => {
@@ -1136,11 +1698,18 @@ $("downloadButton").addEventListener("click", async () => {
 
     });
 
-    if (!blob) throw new Error("Export failed.");
+    if (!blob) {
+
+      throw new Error("Export failed.");
+
+    }
 
     downloadBlob(
+
       blob,
+
       getExportName("png")
+
     );
 
     updateStatus("PNG exported.");
@@ -1157,6 +1726,10 @@ $("downloadButton").addEventListener("click", async () => {
 
 });
 
+/* =========================================================
+   DOWNLOAD HELPERS
+   ========================================================= */
+
 function downloadBlob(blob, name) {
 
   const url = URL.createObjectURL(blob);
@@ -1164,6 +1737,7 @@ function downloadBlob(blob, name) {
   const link = document.createElement("a");
 
   link.href = url;
+
   link.download = name;
 
   document.body.appendChild(link);
@@ -1172,14 +1746,20 @@ function downloadBlob(blob, name) {
 
   link.remove();
 
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => {
+
+    URL.revokeObjectURL(url);
+
+  }, 1000);
 
 }
 
 function getExportName(extension) {
 
   const name = originalFileName
+
     .replace(/\.[^.]+$/, "")
+
     .replace(/[^a-z0-9_-]/gi, "_");
 
   return `${name}_edited_copy.${extension}`;
@@ -1195,13 +1775,17 @@ const pdfExportButton = document.createElement("button");
 pdfExportButton.className = "secondary-button";
 
 pdfExportButton.innerHTML =
+
   '<i data-lucide="file-pdf"></i> Export as PDF';
 
 pdfExportButton.addEventListener("click", exportPDF);
 
 $("downloadButton").insertAdjacentElement(
+
   "afterend",
+
   pdfExportButton
+
 );
 
 async function exportPDF() {
@@ -1220,25 +1804,34 @@ async function exportPDF() {
 
     const outputCanvas = createExportCanvas();
 
-    const pngBytes = await new Promise(resolve => {
+    const pngBlob = await new Promise(resolve => {
 
-      outputCanvas.toBlob(async blob => {
-
-        resolve(
-          new Uint8Array(await blob.arrayBuffer())
-        );
-
-      }, "image/png");
+      outputCanvas.toBlob(resolve, "image/png");
 
     });
+
+    if (!pngBlob) {
+
+      throw new Error("Could not create PDF image.");
+
+    }
+
+    const pngBytes = new Uint8Array(
+
+      await pngBlob.arrayBuffer()
+
+    );
 
     const pdf = await PDFLib.PDFDocument.create();
 
     const image = await pdf.embedPng(pngBytes);
 
     const page = pdf.addPage([
+
       image.width,
+
       image.height
+
     ]);
 
     page.drawImage(image, {
@@ -1254,10 +1847,15 @@ async function exportPDF() {
     const pdfBytes = await pdf.save();
 
     downloadBlob(
+
       new Blob([pdfBytes], {
+
         type: "application/pdf"
+
       }),
+
       getExportName("pdf")
+
     );
 
     updateStatus("PDF exported.");
@@ -1331,10 +1929,15 @@ document.addEventListener("click", event => {
   const sidebar = $("sidebar");
 
   if (
+
     window.innerWidth <= 760 &&
+
     sidebar.classList.contains("open") &&
+
     !sidebar.contains(event.target) &&
+
     !$("menuToggle").contains(event.target)
+
   ) {
 
     sidebar.classList.remove("open");
@@ -1362,7 +1965,9 @@ document.querySelectorAll(".nav-item").forEach(button => {
     if (button.dataset.tab === "documents") {
 
       showToast(
-        "Document library will be added in the next release."
+
+        "Document library will be added in a future release."
+
       );
 
     }
@@ -1385,6 +1990,8 @@ document.querySelectorAll(".nav-item").forEach(button => {
 
 initializeEditor();
 
+createCorrectionPanel();
+
 if (window.lucide) {
 
   window.lucide.createIcons();
@@ -1394,5 +2001,7 @@ if (window.lucide) {
 updateStatus("Ready to upload a document.");
 
 console.log(
-  "Smart Receipt Editor initialized successfully."
+
+  "Smart Receipt Editor Version 1.1 initialized successfully."
+
 );
