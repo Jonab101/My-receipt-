@@ -1,8 +1,9 @@
 
 /* =========================================================
    SMART DOCUMENT EDITOR
-   Application Engine — Version 1.6
-   In-Place Text Editing + Original Preservation
+   Application Engine — Version 1.8
+   Manual Formatting + Text Eraser + PNG/PDF Export
+   Original Upload Preserved
    ========================================================= */
 
 import {
@@ -23,7 +24,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc =
   "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs";
 
 /* =========================================================
-   DOM ELEMENTS
+   DOM
    ========================================================= */
 
 const $ = id => document.getElementById(id);
@@ -59,12 +60,17 @@ const MAX_CANVAS_HEIGHT = 1500;
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
 /* =========================================================
-   APPLICATION STATE
+   STATE
    ========================================================= */
 
 let editor = null;
 
+/* The original uploaded image is never edited. */
 let originalDocument = null;
+
+/* This is the current working background, including rotation. */
+let workingDocument = null;
+
 let originalFileName = "";
 
 let currentMode = "select";
@@ -82,16 +88,15 @@ let historyTimer = null;
 let restoringHistory = false;
 
 let correctionPanel = null;
-let analysedStyle = null;
+let boldControl = null;
+let pdfExportButton = null;
 
 /* =========================================================
-   BASIC HELPERS
+   HELPERS
    ========================================================= */
 
 function updateStatus(message) {
-  if (canvasStatus) {
-    canvasStatus.textContent = message;
-  }
+  canvasStatus.textContent = message;
 }
 
 function showToast(message) {
@@ -107,41 +112,45 @@ function showToast(message) {
 
   clearTimeout(toast._timer);
 
-  toast._timer = setTimeout(() => {
-    toast.remove();
-  }, 3500);
+  toast._timer = setTimeout(() => toast.remove(), 3500);
 }
 
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
 }
 
-function normalizeColor(color) {
-  if (
-    typeof color === "string" &&
-    /^#[0-9a-f]{6}$/i.test(color)
-  ) {
-    return color;
-  }
-
-  return "#222222";
-}
-
 function rgbToHex(r, g, b) {
-  const hex = value =>
+  const h = value =>
     Math.round(clamp(value, 0, 255))
       .toString(16)
       .padStart(2, "0");
 
-  return `#${hex(r)}${hex(g)}${hex(b)}`;
+  return `#${h(r)}${h(g)}${h(b)}`;
 }
 
-function safeText(value) {
-  return String(value ?? "");
+function normalizeColor(value, fallback = "#222222") {
+  return typeof value === "string" &&
+    /^#[0-9a-f]{6}$/i.test(value)
+    ? value
+    : fallback;
+}
+
+function getSafeFileName(extension) {
+  const name = originalFileName
+    .replace(/\.[^.]+$/, "")
+    .replace(/[^a-z0-9_-]/gi, "_");
+
+  return `${name || "document"}_edited_copy.${extension}`;
+}
+
+function refreshIcons() {
+  if (window.lucide) {
+    window.lucide.createIcons();
+  }
 }
 
 /* =========================================================
-   INITIALISE EDITOR
+   INITIALISE FABRIC
    ========================================================= */
 
 function initializeEditor() {
@@ -182,7 +191,7 @@ emptyUploadButton.addEventListener("click", () => {
 });
 
 fileInput.addEventListener("change", async event => {
-  const file = event.target.files[0];
+  const file = event.target.files?.[0];
 
   if (!file) return;
 
@@ -196,28 +205,35 @@ fileInput.addEventListener("change", async event => {
 
     initializeEditor();
 
-    let sourceCanvas;
+    let source;
 
     if (
       file.type === "application/pdf" ||
       file.name.toLowerCase().endsWith(".pdf")
     ) {
-      sourceCanvas = await renderPDF(file);
+      source = await renderPDF(file);
     } else {
-      sourceCanvas = await renderImage(file);
+      source = await renderImage(file);
     }
 
-    originalDocument = sourceCanvas;
+    /*
+      Keep a separate original copy.
+      Editing happens on the Fabric working canvas.
+    */
+
+    originalDocument = await copyCanvas(source);
+    workingDocument = await copyCanvas(source);
+
     originalFileName = file.name;
 
-    await displayDocument(sourceCanvas);
+    await displayDocument(workingDocument);
 
     documentLoaded = true;
 
     documentName.textContent = file.name;
 
     documentInfo.textContent =
-      `${sourceCanvas.width} × ${sourceCanvas.height} pixels`;
+      `${source.width} × ${source.height} pixels`;
 
     emptyState.hidden = true;
     documentStage.hidden = false;
@@ -225,6 +241,7 @@ fileInput.addEventListener("change", async event => {
 
     scanButton.disabled = false;
     downloadButton.disabled = false;
+    pdfExportButton.disabled = false;
 
     resetHistory();
     saveHistory();
@@ -235,14 +252,14 @@ fileInput.addEventListener("change", async event => {
 
   } catch (error) {
     console.error("Upload error:", error);
-    showToast("Could not open this document. Try another file.");
+    showToast("Could not open this document. Please try another file.");
   }
 
   fileInput.value = "";
 });
 
 function validateFile(file) {
-  const allowedTypes = [
+  const allowed = [
     "image/jpeg",
     "image/png",
     "image/webp",
@@ -253,17 +270,28 @@ function validateFile(file) {
     file.type === "application/pdf" ||
     file.name.toLowerCase().endsWith(".pdf");
 
-  if (!allowedTypes.includes(file.type) && !isPDF) {
+  if (!allowed.includes(file.type) && !isPDF) {
     showToast("Please upload a JPG, PNG, WebP or PDF.");
     return false;
   }
 
   if (file.size > MAX_FILE_SIZE) {
-    showToast("File is too large. Maximum size is 20MB.");
+    showToast("Maximum file size is 20MB.");
     return false;
   }
 
   return true;
+}
+
+function copyCanvas(source) {
+  const output = document.createElement("canvas");
+
+  output.width = source.width;
+  output.height = source.height;
+
+  output.getContext("2d").drawImage(source, 0, 0);
+
+  return Promise.resolve(output);
 }
 
 /* =========================================================
@@ -289,13 +317,7 @@ async function renderImage(file) {
   });
 
   context.fillStyle = "#ffffff";
-
-  context.fillRect(
-    0,
-    0,
-    output.width,
-    output.height
-  );
+  context.fillRect(0, 0, output.width, output.height);
 
   context.drawImage(
     bitmap,
@@ -311,7 +333,7 @@ async function renderImage(file) {
 }
 
 /* =========================================================
-   PDF PROCESSING
+   PDF IMPORT
    ========================================================= */
 
 async function renderPDF(file) {
@@ -325,22 +347,22 @@ async function renderPDF(file) {
 
   const page = await pdf.getPage(1);
 
-  const viewport = page.getViewport({ scale: 2 });
+  const initialViewport = page.getViewport({ scale: 2 });
 
   const scale = Math.min(
     1,
-    MAX_CANVAS_WIDTH / viewport.width,
-    MAX_CANVAS_HEIGHT / viewport.height
+    MAX_CANVAS_WIDTH / initialViewport.width,
+    MAX_CANVAS_HEIGHT / initialViewport.height
   );
 
-  const finalViewport = page.getViewport({
+  const viewport = page.getViewport({
     scale: 2 * scale
   });
 
   const output = document.createElement("canvas");
 
-  output.width = Math.ceil(finalViewport.width);
-  output.height = Math.ceil(finalViewport.height);
+  output.width = Math.ceil(viewport.width);
+  output.height = Math.ceil(viewport.height);
 
   const context = output.getContext("2d", {
     willReadFrequently: true
@@ -349,13 +371,11 @@ async function renderPDF(file) {
   await page.render({
     canvas: output,
     canvasContext: context,
-    viewport: finalViewport
+    viewport
   }).promise;
 
   if (pdf.numPages > 1) {
-    showToast(
-      "First PDF page loaded. Additional pages are not supported yet."
-    );
+    showToast("The first PDF page was imported. Multi-page editing is not yet supported.");
   }
 
   return output;
@@ -365,21 +385,21 @@ async function renderPDF(file) {
    DISPLAY DOCUMENT
    ========================================================= */
 
-async function displayDocument(sourceCanvas) {
+async function displayDocument(source) {
   initializeEditor();
 
   editor.clear();
 
   editor.setDimensions({
-    width: sourceCanvas.width,
-    height: sourceCanvas.height
+    width: source.width,
+    height: source.height
   });
 
   editor.backgroundColor = "#ffffff";
 
-  const imageURL = sourceCanvas.toDataURL("image/png");
-
-  const image = await FabricImage.fromURL(imageURL);
+  const image = await FabricImage.fromURL(
+    source.toDataURL("image/png")
+  );
 
   image.set({
     left: 0,
@@ -393,15 +413,15 @@ async function displayDocument(sourceCanvas) {
 
   currentZoom = Math.min(
     1,
-    650 / sourceCanvas.width,
-    850 / sourceCanvas.height
+    650 / source.width,
+    850 / source.height
   );
 
   editor.setZoom(currentZoom);
 
   editor.setDimensions({
-    width: sourceCanvas.width * currentZoom,
-    height: sourceCanvas.height * currentZoom
+    width: source.width * currentZoom,
+    height: source.height * currentZoom
   });
 
   editor.calcOffset();
@@ -411,13 +431,13 @@ async function displayDocument(sourceCanvas) {
 }
 
 /* =========================================================
-   OCR ENGINE
+   OCR
    ========================================================= */
 
 scanButton.addEventListener("click", scanDocument);
 
 async function scanDocument() {
-  if (!originalDocument || scanInProgress) return;
+  if (!workingDocument || scanInProgress) return;
 
   if (!window.Tesseract) {
     showToast("Text recognition library could not load.");
@@ -440,18 +460,16 @@ async function scanDocument() {
       .forEach(object => editor.remove(object));
 
     const result = await ocrWorker.recognize(
-      originalDocument.toDataURL("image/png")
+      workingDocument.toDataURL("image/png")
     );
 
     const words = result.data.words || [];
 
-    const recognisedWords = words.filter(word => (
-      word.text &&
-      word.text.trim() &&
-      word.confidence >= 40
-    ));
+    const recognised = words.filter(word =>
+      word.text?.trim() && word.confidence >= 40
+    );
 
-    for (const word of recognisedWords) {
+    for (const word of recognised) {
       const box = word.bbox;
 
       const width = box.x1 - box.x0;
@@ -475,7 +493,6 @@ async function scanDocument() {
 
         hasControls: true,
         lockRotation: true,
-
         objectCaching: false,
 
         data: {
@@ -489,20 +506,14 @@ async function scanDocument() {
     }
 
     editor.renderAll();
-
     saveHistory();
 
-    updateStatus(
-      `${recognisedWords.length} text regions recognised`
-    );
+    updateStatus(`${recognised.length} text regions recognised`);
 
-    showToast(
-      `Scan complete. ${recognisedWords.length} text regions found.`
-    );
+    showToast(`Scan complete. ${recognised.length} text regions found.`);
 
   } catch (error) {
     console.error("OCR error:", error);
-
     showToast("Scanning failed. Please try again.");
     updateStatus("Scanning failed");
 
@@ -513,7 +524,7 @@ async function scanDocument() {
 }
 
 /* =========================================================
-   TEXT APPEARANCE ANALYSIS
+   TEXT STYLE ESTIMATION
    ========================================================= */
 
 function analyseTextStyle(region) {
@@ -523,38 +534,37 @@ function analyseTextStyle(region) {
     fontWeight: "normal",
     textColor: "#222222",
     backgroundColor: "#ffffff",
-    alignment: "left",
-    inkDensity: 0
+    alignment: "left"
   };
 
-  if (!originalDocument) return fallback;
+  if (!workingDocument) return fallback;
 
-  const context = originalDocument.getContext("2d", {
+  const context = workingDocument.getContext("2d", {
     willReadFrequently: true
   });
 
   const x = clamp(
     Math.floor(region.left),
     0,
-    originalDocument.width - 1
+    workingDocument.width - 1
   );
 
   const y = clamp(
     Math.floor(region.top),
     0,
-    originalDocument.height - 1
+    workingDocument.height - 1
   );
 
   const width = clamp(
     Math.ceil(region.width),
     1,
-    originalDocument.width - x
+    workingDocument.width - x
   );
 
   const height = clamp(
     Math.ceil(region.height),
     1,
-    originalDocument.height - y
+    workingDocument.height - y
   );
 
   if (width < 2 || height < 2) return fallback;
@@ -568,150 +578,148 @@ function analyseTextStyle(region) {
       width,
       height
     ).data;
-  } catch (error) {
-    console.warn("Could not analyse image pixels:", error);
+  } catch {
     return fallback;
   }
 
-  const borderSamples = [];
+  const border = [];
 
   for (let py = 0; py < height; py++) {
     for (let px = 0; px < width; px++) {
-      const border =
-        px < 2 ||
-        py < 2 ||
-        px >= width - 2 ||
-        py >= height - 2;
+      if (
+        px >= 2 &&
+        py >= 2 &&
+        px < width - 2 &&
+        py < height - 2
+      ) continue;
 
-      if (!border) continue;
+      const i = (py * width + px) * 4;
 
-      const index = (py * width + px) * 4;
-
-      borderSamples.push([
-        pixels[index],
-        pixels[index + 1],
-        pixels[index + 2]
+      border.push([
+        pixels[i],
+        pixels[i + 1],
+        pixels[i + 2]
       ]);
     }
   }
 
-  const averageChannel = (samples, channel) => {
-    if (!samples.length) return 255;
+  const average = channel => {
+    if (!border.length) return 255;
 
-    return samples.reduce(
-      (sum, sample) => sum + sample[channel],
+    return border.reduce(
+      (sum, pixel) => sum + pixel[channel],
       0
-    ) / samples.length;
+    ) / border.length;
   };
 
-  const bgR = averageChannel(borderSamples, 0);
-  const bgG = averageChannel(borderSamples, 1);
-  const bgB = averageChannel(borderSamples, 2);
+  const bgR = average(0);
+  const bgG = average(1);
+  const bgB = average(2);
 
-  const backgroundBrightness =
-    (bgR + bgG + bgB) / 3;
+  const brightness = (bgR + bgG + bgB) / 3;
 
-  const estimatedBackground =
-    rgbToHex(bgR, bgG, bgB);
-
-  let inkPixels = 0;
-
-  let totalInkR = 0;
-  let totalInkG = 0;
-  let totalInkB = 0;
+  let inkCount = 0;
+  let red = 0;
+  let green = 0;
+  let blue = 0;
 
   for (let i = 0; i < pixels.length; i += 4) {
     const r = pixels[i];
     const g = pixels[i + 1];
     const b = pixels[i + 2];
 
-    const brightness = (r + g + b) / 3;
-
-    if (brightness < backgroundBrightness - 35) {
-      inkPixels++;
-
-      totalInkR += r;
-      totalInkG += g;
-      totalInkB += b;
+    if ((r + g + b) / 3 < brightness - 35) {
+      inkCount++;
+      red += r;
+      green += g;
+      blue += b;
     }
   }
 
-  const totalPixels = width * height;
-
-  const inkDensity =
-    inkPixels / Math.max(totalPixels, 1);
-
-  let estimatedTextColour = "#222222";
-
-  if (inkPixels > 0) {
-    estimatedTextColour = rgbToHex(
-      totalInkR / inkPixels,
-      totalInkG / inkPixels,
-      totalInkB / inkPixels
-    );
-  }
+  const textColour = inkCount
+    ? rgbToHex(
+        red / inkCount,
+        green / inkCount,
+        blue / inkCount
+      )
+    : "#222222";
 
   return {
     fontFamily: "Arial",
     fontSize: clamp(region.height * 0.92, 8, 90),
-    fontWeight: inkDensity >= 0.19 ? "bold" : "normal",
-    textColor: estimatedTextColour,
-    backgroundColor: estimatedBackground,
-    alignment: "left",
-    inkDensity
+    fontWeight:
+      inkCount / Math.max(1, width * height) >= 0.19
+        ? "bold"
+        : "normal",
+    textColor: textColour,
+    backgroundColor: rgbToHex(bgR, bgG, bgB),
+    alignment: "left"
   };
 }
 
 /* =========================================================
-   SELECTION SYSTEM
+   BOLD CONTROL
    ========================================================= */
 
-function handleSelection(event) {
-  const object = event.selected?.[0];
+function createBoldControl() {
+  if (boldControl) return;
 
-  if (!object) return;
+  const section = document.createElement("div");
 
-  selectedObject = object;
+  section.className = "property-section";
+  section.id = "boldControlSection";
 
-  propertyEmpty.hidden = true;
-  propertyControls.hidden = false;
+  section.innerHTML = `
+    <label style="display:block;margin-bottom:9px;">
+      Text weight
+    </label>
 
-  createCorrectionPanel();
+    <label style="
+      display:flex;
+      align-items:center;
+      gap:9px;
+      font-size:12px;
+      cursor:pointer;
+    ">
+      <input
+        type="checkbox"
+        id="boldText"
+        style="width:17px;height:17px;accent-color:#7046c5;"
+      >
+      Bold text
+    </label>
+  `;
 
-  const type = object.data?.type;
+  const alignmentSection = textAlignment.closest(".property-section");
 
-  if (type === "ocr-region") {
-    showOCRProperties(object);
-    return;
+  if (alignmentSection) {
+    alignmentSection.insertAdjacentElement("afterend", section);
+  } else {
+    propertyControls.appendChild(section);
   }
 
-  correctionPanel.style.display = "none";
+  boldControl = $("boldText");
 
-  elementText.readOnly = false;
+  boldControl.addEventListener("change", () => {
+    if (!selectedObject) return;
 
-  fontFamily.disabled = false;
-  fontSize.disabled = false;
-  textColor.disabled = false;
-  backgroundColor.disabled = false;
-  textAlignment.disabled = false;
+    if (selectedObject.data?.type === "ocr-region") {
+      return;
+    }
 
-  loadObjectProperties(object);
-}
+    if (!isEditableText(selectedObject)) return;
 
-function clearSelection() {
-  selectedObject = null;
-  analysedStyle = null;
+    selectedObject.set({
+      fontWeight: boldControl.checked ? "bold" : "normal"
+    });
 
-  propertyEmpty.hidden = false;
-  propertyControls.hidden = true;
-
-  if (correctionPanel) {
-    correctionPanel.style.display = "none";
-  }
+    editor.renderAll();
+    saveHistory();
+  });
 }
 
 /* =========================================================
-   EDITING PANEL
+   CORRECTION PANEL
    ========================================================= */
 
 function createCorrectionPanel() {
@@ -734,25 +742,26 @@ function createCorrectionPanel() {
     <h3 style="
       margin:0 0 8px;
       color:#542078;
-      font-size:16px;
+      font-size:15px;
     ">
-      Edit Selected Text
+      Selected Text
     </h3>
 
     <p style="
-      font-size:12px;
+      font-size:11px;
       color:#666;
-      line-height:1.5;
+      line-height:1.6;
     ">
-      Enter your replacement text. It will be placed
-      in the selected position on your working copy.
-      The uploaded original remains preserved separately.
+      Adjust the formatting controls above, then erase the selected
+      OCR region or enter replacement text. The original upload
+      remains unchanged.
     </p>
 
     <label style="
       display:block;
-      margin:12px 0 5px;
-      font-size:13px;
+      margin:13px 0 6px;
+      font-size:11px;
+      font-weight:600;
     ">
       Recognised text
     </label>
@@ -767,13 +776,15 @@ function createCorrectionPanel() {
         border-radius:7px;
         background:#eee;
         box-sizing:border-box;
+        font-size:12px;
       "
     >
 
     <label style="
       display:block;
-      margin:12px 0 5px;
-      font-size:13px;
+      margin:13px 0 6px;
+      font-size:11px;
+      font-weight:600;
     ">
       Replacement text
     </label>
@@ -781,7 +792,7 @@ function createCorrectionPanel() {
     <textarea
       id="correctionInput"
       rows="3"
-      placeholder="Enter your replacement text..."
+      placeholder="Type your replacement text..."
       style="
         width:100%;
         padding:10px;
@@ -789,6 +800,7 @@ function createCorrectionPanel() {
         border-radius:7px;
         resize:vertical;
         box-sizing:border-box;
+        font-size:12px;
       "
     ></textarea>
 
@@ -797,12 +809,28 @@ function createCorrectionPanel() {
       padding:10px;
       background:#f0eafa;
       border-radius:8px;
-      font-size:12px;
+      font-size:11px;
       color:#542078;
       line-height:1.6;
-    ">
-      Text appearance will be analysed automatically.
-    </div>
+    "></div>
+
+    <button
+      id="eraseSelectedButton"
+      type="button"
+      style="
+        width:100%;
+        padding:12px;
+        margin-top:12px;
+        background:#ffffff;
+        color:#b33c3c;
+        border:1px solid #e3bcbc;
+        border-radius:8px;
+        font-weight:700;
+        cursor:pointer;
+      "
+    >
+      Erase Selected Text
+    </button>
 
     <button
       id="addCorrectionButton"
@@ -810,12 +838,12 @@ function createCorrectionPanel() {
       style="
         width:100%;
         padding:12px;
-        margin-top:12px;
+        margin-top:9px;
         background:#542078;
         color:white;
         border:0;
         border-radius:8px;
-        font-weight:bold;
+        font-weight:700;
         cursor:pointer;
       "
     >
@@ -825,6 +853,11 @@ function createCorrectionPanel() {
 
   propertyControls.appendChild(correctionPanel);
 
+  $("eraseSelectedButton").addEventListener(
+    "click",
+    eraseSelectedText
+  );
+
   $("addCorrectionButton").addEventListener(
     "click",
     addCorrection
@@ -832,208 +865,163 @@ function createCorrectionPanel() {
 }
 
 /* =========================================================
-   SHOW SELECTED OCR PROPERTIES
+   SELECTION
    ========================================================= */
 
+function handleSelection(event) {
+  const object = event.selected?.[0];
+
+  if (!object) return;
+
+  selectedObject = object;
+
+  propertyEmpty.hidden = true;
+  propertyControls.hidden = false;
+
+  createCorrectionPanel();
+  createBoldControl();
+
+  if (object.data?.type === "ocr-region") {
+    showOCRProperties(object);
+    return;
+  }
+
+  correctionPanel.style.display = "none";
+
+  enableFormattingControls();
+
+  loadObjectProperties(object);
+}
+
+function clearSelection() {
+  selectedObject = null;
+
+  propertyEmpty.hidden = false;
+  propertyControls.hidden = true;
+
+  if (correctionPanel) {
+    correctionPanel.style.display = "none";
+  }
+}
+
+function enableFormattingControls() {
+  elementText.readOnly = false;
+
+  fontFamily.disabled = false;
+  fontSize.disabled = false;
+  textColor.disabled = false;
+  backgroundColor.disabled = false;
+  textAlignment.disabled = false;
+
+  if (boldControl) boldControl.disabled = false;
+}
+
 function showOCRProperties(region) {
-  analysedStyle = analyseTextStyle(region);
+  const style = analyseTextStyle(region);
 
-  elementText.value =
-    region.data.recognisedText || "";
-
+  elementText.value = region.data.recognisedText || "";
   elementText.readOnly = true;
 
-  fontFamily.disabled = true;
-  fontSize.disabled = true;
-  textColor.disabled = true;
-  backgroundColor.disabled = true;
-  textAlignment.disabled = true;
+  /*
+    Important: formatting controls remain enabled.
+    Detected values are starting suggestions, not locked settings.
+  */
+
+  fontFamily.disabled = false;
+  fontSize.disabled = false;
+  textColor.disabled = false;
+  backgroundColor.disabled = false;
+  textAlignment.disabled = false;
+
+  fontFamily.value = style.fontFamily;
+  fontSize.value = Math.round(style.fontSize);
+  textColor.value = style.textColor;
+  backgroundColor.value = style.backgroundColor;
+  textAlignment.value = style.alignment;
+
+  $("textColorValue").textContent =
+    style.textColor.toUpperCase();
+
+  $("backgroundColorValue").textContent =
+    style.backgroundColor.toUpperCase();
+
+  if (boldControl) {
+    boldControl.disabled = false;
+    boldControl.checked = style.fontWeight === "bold";
+  }
 
   $("originalRecognisedText").value =
     region.data.recognisedText || "";
 
   $("correctionInput").value = "";
 
-  const style = analysedStyle;
-
   $("styleEstimate").textContent =
-    `Estimated appearance: ${Math.round(style.fontSize)} px, ` +
-    `${style.fontWeight}, ${style.textColor.toUpperCase()} text. ` +
-    `Estimated background: ${style.backgroundColor.toUpperCase()}. ` +
-    `Font family and alignment may need manual adjustment.`;
+    "Appearance detection provides an estimate. You can manually " +
+    "change the font, size, colour, background, alignment and boldness " +
+    "using the controls above.";
 
   correctionPanel.style.display = "block";
-}
-
-/* =========================================================
-   APPLY REPLACEMENT
-   ========================================================= */
-
-async function addCorrection() {
-  if (
-    !selectedObject ||
-    selectedObject.data?.type !== "ocr-region"
-  ) {
-    showToast("Please select recognised text first.");
-    return;
-  }
-
-  const region = selectedObject;
-
-  const replacementText =
-    $("correctionInput").value.trim();
-
-  if (!replacementText) {
-    showToast("Please enter replacement text.");
-    return;
-  }
-
-  const style = analyseTextStyle(region);
-
-  const left = region.left;
-  const top = region.top;
-
-  const originalWidth = region.getScaledWidth();
-  const originalHeight = region.getScaledHeight();
-
-  const fontSizeValue = Math.round(style.fontSize);
-
-  const background = new Rect({
-    left,
-    top,
-    width: originalWidth,
-    height: originalHeight,
-
-    fill: style.backgroundColor,
-    stroke: style.backgroundColor,
-
-    selectable: false,
-    evented: false,
-
-    data: {
-      type: "replacement-background"
-    }
-  });
-
-  const measurementCanvas = document.createElement("canvas");
-  const measurementContext = measurementCanvas.getContext("2d");
-
-  measurementContext.font =
-    `${style.fontWeight} ${fontSizeValue}px ${style.fontFamily}`;
-
-  const measuredWidth =
-    measurementContext.measureText(replacementText).width;
-
-  const replacementWidth = Math.max(
-    originalWidth,
-    measuredWidth + 6
-  );
-
-  const replacementHeight = Math.max(
-    originalHeight,
-    fontSizeValue * 1.35
-  );
-
-  const replacement = new Textbox(
-    replacementText,
-    {
-      left,
-      top: top - Math.max(
-        0,
-        (replacementHeight - originalHeight) / 2
-      ),
-
-      width: replacementWidth,
-      height: replacementHeight,
-
-      fontFamily: style.fontFamily,
-      fontSize: fontSizeValue,
-      fontWeight: style.fontWeight,
-
-      fill: style.textColor,
-      textAlign: style.alignment,
-
-      lineHeight: 1.1,
-
-      padding: 0,
-
-      backgroundColor: "rgba(0,0,0,0)",
-
-      editable: true,
-      selectable: true,
-      evented: true,
-
-      splitByGrapheme: true,
-
-      data: {
-        type: "annotation",
-        isReplacement: true,
-        originalText: region.data.recognisedText || ""
-      }
-    }
-  );
-
-  editor.remove(region);
-
-  editor.add(background);
-  editor.add(replacement);
-
-  editor.setActiveObject(replacement);
-
-  correctionPanel.style.display = "none";
-
-  editor.renderAll();
-
-  selectedObject = replacement;
-
-  clearSelection();
-
-  editor.setActiveObject(replacement);
-
-  updateStatus("Replacement applied to working copy.");
-
-  showToast("Replacement applied successfully.");
-
-  saveHistory();
 }
 
 /* =========================================================
    OBJECT PROPERTIES
    ========================================================= */
 
+function isEditableText(object) {
+  return (
+    object &&
+    (
+      object.data?.type === "annotation" ||
+      object.data?.type === "replacement"
+    ) &&
+    typeof object.text === "string"
+  );
+}
+
 function loadObjectProperties(object) {
   if (!object) return;
 
+  const editable = isEditableText(object);
+
   elementText.value = object.text || "";
+  elementText.readOnly = !editable;
 
-  fontFamily.value =
-    object.fontFamily || "Arial";
+  fontFamily.value = object.fontFamily || "Arial";
+  fontSize.value = object.fontSize || 16;
 
-  fontSize.value =
-    object.fontSize || 16;
+  textColor.value = normalizeColor(object.fill);
+  backgroundColor.value = normalizeColor(
+    object.backgroundColor,
+    "#ffffff"
+  );
 
-  textColor.value =
-    normalizeColor(object.fill);
-
-  backgroundColor.value =
-    normalizeColor(object.backgroundColor);
-
-  textAlignment.value =
-    object.textAlign || "left";
+  textAlignment.value = object.textAlign || "left";
 
   $("textColorValue").textContent =
     textColor.value.toUpperCase();
 
   $("backgroundColorValue").textContent =
     backgroundColor.value.toUpperCase();
+
+  if (boldControl) {
+    boldControl.checked = object.fontWeight === "bold";
+  }
+
+  fontFamily.disabled = !editable;
+  fontSize.disabled = !editable;
+  textColor.disabled = !editable;
+  backgroundColor.disabled = !editable;
+  textAlignment.disabled = !editable;
+
+  if (boldControl) boldControl.disabled = !editable;
 }
 
 /* =========================================================
-   PROPERTY EDITING
+   MANUAL FORMATTING
    ========================================================= */
 
 elementText.addEventListener("input", () => {
-  if (!isEditableAnnotation()) return;
+  if (!isEditableText(selectedObject)) return;
 
   selectedObject.set("text", elementText.value);
 
@@ -1042,7 +1030,10 @@ elementText.addEventListener("input", () => {
 });
 
 fontFamily.addEventListener("change", () => {
-  if (!isEditableAnnotation()) return;
+  if (!selectedObject) return;
+
+  if (selectedObject.data?.type === "ocr-region") return;
+  if (!isEditableText(selectedObject)) return;
 
   selectedObject.set("fontFamily", fontFamily.value);
 
@@ -1051,12 +1042,13 @@ fontFamily.addEventListener("change", () => {
 });
 
 fontSize.addEventListener("change", () => {
-  if (!isEditableAnnotation()) return;
+  if (!selectedObject) return;
+  if (selectedObject.data?.type === "ocr-region") return;
+  if (!isEditableText(selectedObject)) return;
 
-  const value = Math.max(
-    1,
-    Math.min(200, Number(fontSize.value) || 16)
-  );
+  const value = clamp(Number(fontSize.value) || 16, 1, 200);
+
+  fontSize.value = value;
 
   selectedObject.set("fontSize", value);
 
@@ -1065,7 +1057,10 @@ fontSize.addEventListener("change", () => {
 });
 
 textColor.addEventListener("input", () => {
-  if (!isEditableAnnotation()) return;
+  if (!selectedObject) return;
+
+  if (selectedObject.data?.type === "ocr-region") return;
+  if (!isEditableText(selectedObject)) return;
 
   selectedObject.set("fill", textColor.value);
 
@@ -1077,12 +1072,12 @@ textColor.addEventListener("input", () => {
 });
 
 backgroundColor.addEventListener("input", () => {
-  if (!isEditableAnnotation()) return;
+  if (!selectedObject) return;
 
-  selectedObject.set(
-    "backgroundColor",
-    backgroundColor.value
-  );
+  if (selectedObject.data?.type === "ocr-region") return;
+  if (!isEditableText(selectedObject)) return;
+
+  selectedObject.set("backgroundColor", backgroundColor.value);
 
   $("backgroundColorValue").textContent =
     backgroundColor.value.toUpperCase();
@@ -1092,7 +1087,10 @@ backgroundColor.addEventListener("input", () => {
 });
 
 textAlignment.addEventListener("change", () => {
-  if (!isEditableAnnotation()) return;
+  if (!selectedObject) return;
+
+  if (selectedObject.data?.type === "ocr-region") return;
+  if (!isEditableText(selectedObject)) return;
 
   selectedObject.set("textAlign", textAlignment.value);
 
@@ -1100,11 +1098,233 @@ textAlignment.addEventListener("change", () => {
   saveHistory();
 });
 
-function isEditableAnnotation() {
-  return (
-    selectedObject &&
-    selectedObject.data?.type === "annotation"
+/* =========================================================
+   BACKGROUND PATCH
+   ========================================================= */
+
+function createBackgroundPatch(region, style) {
+  /*
+    The selected OCR region is covered on the working copy.
+    A flat sampled background works best on plain backgrounds.
+    Complex textures and patterns may need manual touch-up.
+  */
+
+  const left = Math.max(0, region.left);
+  const top = Math.max(0, region.top);
+
+  const width = Math.min(
+    region.getScaledWidth(),
+    workingDocument.width - left
   );
+
+  const height = Math.min(
+    region.getScaledHeight(),
+    workingDocument.height - top
+  );
+
+  return new Rect({
+    left,
+    top,
+    width,
+    height,
+
+    fill: style.backgroundColor,
+    stroke: style.backgroundColor,
+    strokeWidth: 0,
+
+    selectable: false,
+    evented: false,
+
+    objectCaching: false,
+
+    data: {
+      type: "correction-background"
+    }
+  });
+}
+
+/* =========================================================
+   ERASE SELECTED TEXT
+   ========================================================= */
+
+function eraseSelectedText() {
+  if (
+    !selectedObject ||
+    selectedObject.data?.type !== "ocr-region"
+  ) {
+    showToast("Select a recognised text region first.");
+    return;
+  }
+
+  const region = selectedObject;
+  const style = analyseTextStyle(region);
+
+  const patch = createBackgroundPatch(region, style);
+
+  editor.remove(region);
+  editor.add(patch);
+
+  editor.discardActiveObject();
+  editor.renderAll();
+
+  selectedObject = null;
+
+  propertyEmpty.hidden = false;
+  propertyControls.hidden = true;
+
+  correctionPanel.style.display = "none";
+
+  saveHistory();
+
+  updateStatus("Selected OCR region erased on the working copy.");
+
+  showToast(
+    "Selected region erased. Check the background and undo if necessary."
+  );
+}
+
+/* =========================================================
+   APPLY REPLACEMENT
+   ========================================================= */
+
+function addCorrection() {
+  if (
+    !selectedObject ||
+    selectedObject.data?.type !== "ocr-region"
+  ) {
+    showToast("Select recognised text first.");
+    return;
+  }
+
+  const region = selectedObject;
+
+  const replacementText =
+    $("correctionInput").value.trim();
+
+  if (!replacementText) {
+    showToast("Enter replacement text first.");
+    return;
+  }
+
+  const style = analyseTextStyle(region);
+
+  /*
+    Use the manual controls, not just automatic detection.
+  */
+
+  const chosenStyle = {
+    fontFamily: fontFamily.value || style.fontFamily,
+    fontSize: clamp(Number(fontSize.value) || style.fontSize, 1, 200),
+    fontWeight: boldControl?.checked ? "bold" : "normal",
+    textColor: normalizeColor(textColor.value, style.textColor),
+    backgroundColor: normalizeColor(
+      backgroundColor.value,
+      style.backgroundColor
+    ),
+    alignment: textAlignment.value || "left"
+  };
+
+  const left = region.left;
+  const top = region.top;
+
+  const originalWidth = region.getScaledWidth();
+  const originalHeight = region.getScaledHeight();
+
+  const measureCanvas = document.createElement("canvas");
+  const measureContext = measureCanvas.getContext("2d");
+
+  measureContext.font =
+    `${chosenStyle.fontWeight} ${chosenStyle.fontSize}px "${chosenStyle.fontFamily}"`;
+
+  const measuredWidth =
+    measureContext.measureText(replacementText).width;
+
+  const availableWidth = Math.max(
+    1,
+    workingDocument.width - left
+  );
+
+  const replacementWidth = Math.min(
+    availableWidth,
+    Math.max(originalWidth, measuredWidth + 8)
+  );
+
+  const replacementHeight = Math.max(
+    originalHeight,
+    chosenStyle.fontSize * 1.4
+  );
+
+  const patch = new Rect({
+    left,
+    top,
+    width: replacementWidth,
+    height: replacementHeight,
+
+    fill: chosenStyle.backgroundColor,
+    stroke: chosenStyle.backgroundColor,
+    strokeWidth: 0,
+
+    selectable: false,
+    evented: false,
+
+    data: {
+      type: "correction-background"
+    }
+  });
+
+  const replacement = new Textbox(replacementText, {
+    left,
+    top: top - Math.max(
+      0,
+      (replacementHeight - originalHeight) / 2
+    ),
+
+    width: replacementWidth,
+    height: replacementHeight,
+
+    fontFamily: chosenStyle.fontFamily,
+    fontSize: chosenStyle.fontSize,
+    fontWeight: chosenStyle.fontWeight,
+
+    fill: chosenStyle.textColor,
+    textAlign: chosenStyle.alignment,
+
+    lineHeight: 1.1,
+    padding: 0,
+
+    backgroundColor: "rgba(0,0,0,0)",
+
+    editable: true,
+    selectable: true,
+    evented: true,
+
+    splitByGrapheme: true,
+
+    data: {
+      type: "replacement",
+      originalText: region.data.recognisedText || ""
+    }
+  });
+
+  editor.remove(region);
+
+  editor.add(patch);
+  editor.add(replacement);
+
+  editor.setActiveObject(replacement);
+  editor.renderAll();
+
+  correctionPanel.style.display = "none";
+
+  selectedObject = replacement;
+
+  loadObjectProperties(replacement);
+
+  saveHistory();
+
+  updateStatus("Replacement applied to working copy.");
+
+  showToast("Replacement applied successfully.");
 }
 
 /* =========================================================
@@ -1119,7 +1339,8 @@ function setMode(mode) {
   editor.selection = mode === "select";
 
   editor.forEachObject(object => {
-    object.evented = true;
+    object.evented =
+      object.data?.type !== "correction-background";
   });
 
   editor.renderAll();
@@ -1128,13 +1349,13 @@ function setMode(mode) {
     button.classList.remove("active");
   });
 
-  const activeButtons = {
+  const ids = {
     select: "selectTool",
     text: "textTool",
     redact: "redactTool"
   };
 
-  $(activeButtons[mode])?.classList.add("active");
+  $(ids[mode])?.classList.add("active");
 
   updateStatus(
     mode === "select"
@@ -1151,12 +1372,12 @@ $("selectTool").addEventListener("click", () => {
 
 $("textTool").addEventListener("click", () => {
   setMode("text");
-  showToast("Tap the document to add an annotation.");
+  showToast("Tap the document to add text.");
 });
 
 $("redactTool").addEventListener("click", () => {
   setMode("redact");
-  showToast("Select an OCR region to redact it.");
+  showToast("Select a recognised region to redact it.");
 });
 
 /* =========================================================
@@ -1182,38 +1403,33 @@ function handleCanvasClick(event) {
 }
 
 /* =========================================================
-   ADD ANNOTATION
+   ADD TEXT ANNOTATION
    ========================================================= */
 
 function addAnnotation(x, y) {
-  const annotation = new IText(
-    "Annotation",
-    {
-      left: x,
-      top: y,
+  const annotation = new IText("New text", {
+    left: x,
+    top: y,
 
-      fontFamily: "Arial",
-      fontSize: 20,
+    fontFamily: "Arial",
+    fontSize: 20,
+    fontWeight: "normal",
 
-      fill: "#333333",
+    fill: "#333333",
+    backgroundColor: "rgba(255,255,255,0.92)",
 
-      backgroundColor: "rgba(255,255,255,0.92)",
+    editable: true,
+    selectable: true,
+    evented: true,
 
-      editable: true,
+    padding: 4,
 
-      selectable: true,
-      evented: true,
-
-      padding: 4,
-
-      data: {
-        type: "annotation"
-      }
+    data: {
+      type: "annotation"
     }
-  );
+  });
 
   editor.add(annotation);
-
   editor.setActiveObject(annotation);
 
   annotation.enterEditing();
@@ -1222,6 +1438,7 @@ function addAnnotation(x, y) {
 
   setMode("select");
 
+  editor.setActiveObject(annotation);
   loadObjectProperties(annotation);
 
   saveHistory();
@@ -1251,23 +1468,21 @@ function redactRegion(region) {
     }
   });
 
+  editor.remove(region);
   editor.add(rectangle);
 
   editor.setActiveObject(rectangle);
-
-  editor.remove(region);
-
   editor.renderAll();
 
   saveHistory();
 
   setMode("select");
 
-  showToast("Selected text region redacted.");
+  showToast("Selected region redacted on the working copy.");
 }
 
 /* =========================================================
-   ZOOM CONTROLS
+   ZOOM
    ========================================================= */
 
 $("zoomIn").addEventListener("click", () => {
@@ -1281,13 +1496,13 @@ $("zoomOut").addEventListener("click", () => {
 });
 
 function applyZoom() {
-  if (!editor || !originalDocument) return;
+  if (!editor || !workingDocument) return;
 
   editor.setZoom(currentZoom);
 
   editor.setDimensions({
-    width: originalDocument.width * currentZoom,
-    height: originalDocument.height * currentZoom
+    width: workingDocument.width * currentZoom,
+    height: workingDocument.height * currentZoom
   });
 
   editor.calcOffset();
@@ -1297,8 +1512,7 @@ function applyZoom() {
 }
 
 function updateZoomLabel() {
-  zoomLevel.textContent =
-    `${Math.round(currentZoom * 100)}%`;
+  zoomLevel.textContent = `${Math.round(currentZoom * 100)}%`;
 }
 
 /* =========================================================
@@ -1306,12 +1520,12 @@ function updateZoomLabel() {
    ========================================================= */
 
 $("rotateButton").addEventListener("click", async () => {
-  if (!originalDocument) return;
+  if (!workingDocument) return;
 
   const rotated = document.createElement("canvas");
 
-  rotated.width = originalDocument.height;
-  rotated.height = originalDocument.width;
+  rotated.width = workingDocument.height;
+  rotated.height = workingDocument.width;
 
   const context = rotated.getContext("2d", {
     willReadFrequently: true
@@ -1325,23 +1539,28 @@ $("rotateButton").addEventListener("click", async () => {
   context.rotate(Math.PI / 2);
 
   context.drawImage(
-    originalDocument,
-    -originalDocument.width / 2,
-    -originalDocument.height / 2
+    workingDocument,
+    -workingDocument.width / 2,
+    -workingDocument.height / 2
   );
 
-  originalDocument = rotated;
+  workingDocument = rotated;
 
   await displayDocument(rotated);
 
   resetHistory();
   saveHistory();
 
-  updateStatus("Document rotated.");
+  documentInfo.textContent =
+    `${rotated.width} × ${rotated.height} pixels`;
+
+  updateStatus("Working copy rotated. Original upload preserved.");
+
+  showToast("Document rotated.");
 });
 
 /* =========================================================
-   UNDO AND REDO
+   UNDO / REDO
    ========================================================= */
 
 function scheduleHistory() {
@@ -1366,7 +1585,6 @@ function saveHistory() {
     if (history[historyIndex] === state) return;
 
     history = history.slice(0, historyIndex + 1);
-
     history.push(state);
 
     if (history.length > 30) {
@@ -1386,18 +1604,16 @@ async function restoreHistory(index) {
   restoringHistory = true;
 
   try {
-    await editor.loadFromJSON(
-      JSON.parse(history[index])
-    );
+    await editor.loadFromJSON(JSON.parse(history[index]));
 
     historyIndex = index;
 
     editor.renderAll();
-
     clearSelection();
 
   } catch (error) {
     console.error("Undo/redo error:", error);
+    showToast("Could not restore this editing step.");
 
   } finally {
     restoringHistory = false;
@@ -1417,15 +1633,15 @@ $("redoButton").addEventListener("click", () => {
 });
 
 /* =========================================================
-   EXPORT DOCUMENT CANVAS
+   EXPORT WORKING DOCUMENT
    ========================================================= */
 
 function createDocumentExportCanvas() {
-  if (!editor || !originalDocument) {
+  if (!editor || !workingDocument) {
     throw new Error("No document loaded.");
   }
 
-  const originalZoom = currentZoom;
+  const previousZoom = currentZoom;
 
   const ocrRegions = editor.getObjects().filter(
     object => object.data?.type === "ocr-region"
@@ -1434,6 +1650,10 @@ function createDocumentExportCanvas() {
   let output;
 
   try {
+    /*
+      OCR selection outlines are temporary and are not exported.
+    */
+
     ocrRegions.forEach(region => editor.remove(region));
 
     editor.discardActiveObject();
@@ -1441,32 +1661,29 @@ function createDocumentExportCanvas() {
     editor.setZoom(1);
 
     editor.setDimensions({
-      width: originalDocument.width,
-      height: originalDocument.height
+      width: workingDocument.width,
+      height: workingDocument.height
     });
 
     editor.calcOffset();
     editor.renderAll();
 
-    const rendered = editor.toCanvasElement({
-      multiplier: 1
-    });
+    /*
+      Fabric 6 expects the multiplier as a number.
+      The previous version passed an object here.
+    */
+
+    const rendered = editor.toCanvasElement(1);
 
     output = document.createElement("canvas");
 
-    output.width = originalDocument.width;
-    output.height = originalDocument.height;
+    output.width = workingDocument.width;
+    output.height = workingDocument.height;
 
     const context = output.getContext("2d");
 
     context.fillStyle = "#ffffff";
-
-    context.fillRect(
-      0,
-      0,
-      output.width,
-      output.height
-    );
+    context.fillRect(0, 0, output.width, output.height);
 
     context.drawImage(
       rendered,
@@ -1483,13 +1700,13 @@ function createDocumentExportCanvas() {
       }
     });
 
-    currentZoom = originalZoom;
+    currentZoom = previousZoom;
 
     editor.setZoom(currentZoom);
 
     editor.setDimensions({
-      width: originalDocument.width * currentZoom,
-      height: originalDocument.height * currentZoom
+      width: workingDocument.width * currentZoom,
+      height: workingDocument.height * currentZoom
     });
 
     editor.calcOffset();
@@ -1500,7 +1717,7 @@ function createDocumentExportCanvas() {
 }
 
 /* =========================================================
-   EDITED COPY COMPOSITION
+   EDITED COPY LABEL
    ========================================================= */
 
 function createExportCanvas() {
@@ -1513,6 +1730,7 @@ function createExportCanvas() {
   const finalCanvas = document.createElement("canvas");
 
   finalCanvas.width = source.width;
+
   finalCanvas.height =
     source.height + gap + labelHeight + bottomPadding;
 
@@ -1529,26 +1747,25 @@ function createExportCanvas() {
 
   context.drawImage(source, 0, 0);
 
-  const y = source.height + gap;
+  const labelY = source.height + gap;
 
-  context.fillStyle = "#777184";
+  context.fillStyle = "#e4e1e9";
 
   context.fillRect(
     source.width * 0.25,
-    y,
+    labelY,
     source.width * 0.5,
     1
   );
 
   context.fillStyle = "#542078";
-
   context.font = "bold 18px Arial";
   context.textAlign = "center";
 
   context.fillText(
     "EDITED COPY",
     source.width / 2,
-    y + 35
+    labelY + 35
   );
 
   return finalCanvas;
@@ -1558,31 +1775,29 @@ function createExportCanvas() {
    DOWNLOAD HELPERS
    ========================================================= */
 
-function downloadBlob(blob, name) {
+function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
 
   const link = document.createElement("a");
 
   link.href = url;
-  link.download = name;
+  link.download = filename;
 
   document.body.appendChild(link);
 
   link.click();
-
   link.remove();
 
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-function getExportName(extension) {
-  const name = originalFileName
-    .replace(/\.[^.]+$/, "")
-    .replace(/[^a-z0-9_-]/gi, "_");
-
-  return `${name}_edited_copy.${extension}`;
+function canvasToBlob(canvas, type = "image/png") {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(blob => {
+      if (blob) resolve(blob);
+      else reject(new Error("Could not create export file."));
+    }, type);
+  });
 }
 
 /* =========================================================
@@ -1593,75 +1808,80 @@ downloadButton.addEventListener("click", async () => {
   if (!documentLoaded) return;
 
   try {
-    updateStatus("Preparing edited copy...");
+    updateStatus("Preparing PNG...");
 
-    const canvas = createExportCanvas();
+    const output = createExportCanvas();
+    const blob = await canvasToBlob(output, "image/png");
 
-    const blob = await new Promise(resolve => {
-      canvas.toBlob(resolve, "image/png");
-    });
+    downloadBlob(blob, getSafeFileName("png"));
 
-    if (!blob) {
-      throw new Error("Export failed.");
-    }
+    updateStatus("PNG exported successfully.");
 
-    downloadBlob(
-      blob,
-      getExportName("png")
-    );
-
-    updateStatus("PNG exported.");
-
-    showToast("Edited copy exported successfully.");
+    showToast("Edited copy downloaded as PNG.");
 
   } catch (error) {
-    console.error("Export error:", error);
-    showToast("Could not export document.");
+    console.error("PNG export error:", error);
+
+    updateStatus("PNG export failed.");
+
+    showToast("Could not export PNG. Please try again.");
   }
 });
 
 /* =========================================================
-   PDF EXPORT
+   PDF EXPORT BUTTON
    ========================================================= */
 
-const pdfExportButton = document.createElement("button");
+pdfExportButton = document.createElement("button");
 
+pdfExportButton.type = "button";
 pdfExportButton.className = "secondary-button";
+pdfExportButton.disabled = true;
 
 pdfExportButton.innerHTML =
-  '<i data-lucide="file-pdf"></i> Export as PDF';
-
-pdfExportButton.addEventListener("click", exportPDF);
+  '<i data-lucide="file-text"></i> Export as PDF';
 
 downloadButton.insertAdjacentElement(
   "afterend",
   pdfExportButton
 );
 
+pdfExportButton.addEventListener("click", exportPDF);
+
+refreshIcons();
+
+/* =========================================================
+   PDF EXPORT
+   ========================================================= */
+
 async function exportPDF() {
-  if (!window.PDFLib || !documentLoaded) {
-    showToast("PDF export library is unavailable.");
+  if (!documentLoaded) return;
+
+  const pdfLibrary = window.PDFLib;
+
+  if (!pdfLibrary?.PDFDocument) {
+    showToast(
+      "PDF library did not load. Refresh the page and try again."
+    );
     return;
   }
 
   try {
-    showToast("Preparing PDF...");
+    updateStatus("Preparing PDF...");
+    showToast("Creating your PDF...");
 
     const outputCanvas = createExportCanvas();
 
-    const pngBlob = await new Promise(resolve => {
-      outputCanvas.toBlob(resolve, "image/png");
-    });
-
-    if (!pngBlob) {
-      throw new Error("Could not create PDF image.");
-    }
+    const pngBlob = await canvasToBlob(
+      outputCanvas,
+      "image/png"
+    );
 
     const pngBytes = new Uint8Array(
       await pngBlob.arrayBuffer()
     );
 
-    const pdf = await PDFLib.PDFDocument.create();
+    const pdf = await pdfLibrary.PDFDocument.create();
 
     const image = await pdf.embedPng(pngBytes);
 
@@ -1683,16 +1903,19 @@ async function exportPDF() {
       new Blob([pdfBytes], {
         type: "application/pdf"
       }),
-      getExportName("pdf")
+      getSafeFileName("pdf")
     );
 
-    updateStatus("PDF exported.");
+    updateStatus("PDF exported successfully.");
 
-    showToast("PDF export completed.");
+    showToast("Edited copy downloaded as PDF.");
 
   } catch (error) {
     console.error("PDF export error:", error);
-    showToast("PDF export failed.");
+
+    updateStatus("PDF export failed.");
+
+    showToast("PDF export failed. Please try again.");
   }
 }
 
@@ -1731,9 +1954,7 @@ document.querySelectorAll(".nav-item").forEach(button => {
     button.classList.add("active");
 
     if (button.dataset.tab === "documents") {
-      showToast(
-        "Document library will be added in a future release."
-      );
+      showToast("Document library will be added in a future release.");
     }
 
     if (button.dataset.tab === "editor") {
@@ -1751,6 +1972,7 @@ document.querySelectorAll(".nav-item").forEach(button => {
 initializeEditor();
 
 createCorrectionPanel();
+createBoldControl();
 
 if (window.lucide) {
   window.lucide.createIcons();
@@ -1759,5 +1981,5 @@ if (window.lucide) {
 updateStatus("Ready to upload a document.");
 
 console.log(
-  "Smart Document Editor Version 1.6 initialized."
+  "Smart Document Editor Version 1.8 initialized."
 );
