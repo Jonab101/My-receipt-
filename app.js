@@ -1,8 +1,8 @@
 
 /* =========================================================
-   SMART RECEIPT EDITOR
-   Application Engine — Version 1.5
-   Original Preservation + Correction Records
+   SMART DOCUMENT EDITOR
+   Application Engine — Version 1.6
+   In-Place Text Editing + Original Preservation
    ========================================================= */
 
 import {
@@ -83,15 +83,6 @@ let restoringHistory = false;
 
 let correctionPanel = null;
 let analysedStyle = null;
-
-/*
-  Correction records are kept separately from the
-  original receipt image.
-
-  They are included below the receipt during export.
-*/
-
-let correctionRecords = [];
 
 /* =========================================================
    BASIC HELPERS
@@ -218,8 +209,6 @@ fileInput.addEventListener("change", async event => {
 
     originalDocument = sourceCanvas;
     originalFileName = file.name;
-
-    correctionRecords = [];
 
     await displayDocument(sourceCanvas);
 
@@ -524,7 +513,7 @@ async function scanDocument() {
 }
 
 /* =========================================================
-   AUTOMATIC TEXT APPEARANCE ANALYSIS
+   TEXT APPEARANCE ANALYSIS
    ========================================================= */
 
 function analyseTextStyle(region) {
@@ -722,7 +711,7 @@ function clearSelection() {
 }
 
 /* =========================================================
-   CORRECTION PANEL
+   EDITING PANEL
    ========================================================= */
 
 function createCorrectionPanel() {
@@ -747,7 +736,7 @@ function createCorrectionPanel() {
       color:#542078;
       font-size:16px;
     ">
-      Record Text Correction
+      Edit Selected Text
     </h3>
 
     <p style="
@@ -755,9 +744,9 @@ function createCorrectionPanel() {
       color:#666;
       line-height:1.5;
     ">
-      Enter the corrected wording. The original receipt
-      remains unchanged. Your correction will appear
-      separately below the receipt in the exported copy.
+      Enter your replacement text. It will be placed
+      in the selected position on your working copy.
+      The uploaded original remains preserved separately.
     </p>
 
     <label style="
@@ -765,7 +754,7 @@ function createCorrectionPanel() {
       margin:12px 0 5px;
       font-size:13px;
     ">
-      Original recognised text
+      Recognised text
     </label>
 
     <input
@@ -786,13 +775,13 @@ function createCorrectionPanel() {
       margin:12px 0 5px;
       font-size:13px;
     ">
-      Corrected text
+      Replacement text
     </label>
 
     <textarea
       id="correctionInput"
       rows="3"
-      placeholder="Type your corrected text..."
+      placeholder="Enter your replacement text..."
       style="
         width:100%;
         padding:10px;
@@ -830,7 +819,7 @@ function createCorrectionPanel() {
         cursor:pointer;
       "
     >
-      Save Correction Record
+      Apply Replacement
     </button>
   `;
 
@@ -868,19 +857,19 @@ function showOCRProperties(region) {
   const style = analysedStyle;
 
   $("styleEstimate").textContent =
-    `Appearance estimate: ${Math.round(style.fontSize)} px, ` +
+    `Estimated appearance: ${Math.round(style.fontSize)} px, ` +
     `${style.fontWeight}, ${style.textColor.toUpperCase()} text. ` +
     `Estimated background: ${style.backgroundColor.toUpperCase()}. ` +
-    `Font family is estimated because an image does not contain font metadata.`;
+    `Font family and alignment may need manual adjustment.`;
 
   correctionPanel.style.display = "block";
 }
 
 /* =========================================================
-   SAVE CORRECTION RECORD
+   APPLY REPLACEMENT
    ========================================================= */
 
-function addCorrection() {
+async function addCorrection() {
   if (
     !selectedObject ||
     selectedObject.data?.type !== "ocr-region"
@@ -889,42 +878,121 @@ function addCorrection() {
     return;
   }
 
-  const originalText =
-    selectedObject.data.recognisedText || "";
+  const region = selectedObject;
 
-  const correctedText =
+  const replacementText =
     $("correctionInput").value.trim();
 
-  if (!correctedText) {
-    showToast("Please enter the corrected text.");
+  if (!replacementText) {
+    showToast("Please enter replacement text.");
     return;
   }
 
-  const style = analyseTextStyle(selectedObject);
+  const style = analyseTextStyle(region);
 
-  correctionRecords.push({
-    originalText,
-    correctedText,
-    fontFamily: style.fontFamily,
-    fontSize: Math.round(style.fontSize),
-    fontWeight: style.fontWeight,
-    textColor: style.textColor,
-    backgroundColor: style.backgroundColor,
-    createdAt: new Date().toLocaleString()
+  const left = region.left;
+  const top = region.top;
+
+  const originalWidth = region.getScaledWidth();
+  const originalHeight = region.getScaledHeight();
+
+  const fontSizeValue = Math.round(style.fontSize);
+
+  const background = new Rect({
+    left,
+    top,
+    width: originalWidth,
+    height: originalHeight,
+
+    fill: style.backgroundColor,
+    stroke: style.backgroundColor,
+
+    selectable: false,
+    evented: false,
+
+    data: {
+      type: "replacement-background"
+    }
   });
+
+  const measurementCanvas = document.createElement("canvas");
+  const measurementContext = measurementCanvas.getContext("2d");
+
+  measurementContext.font =
+    `${style.fontWeight} ${fontSizeValue}px ${style.fontFamily}`;
+
+  const measuredWidth =
+    measurementContext.measureText(replacementText).width;
+
+  const replacementWidth = Math.max(
+    originalWidth,
+    measuredWidth + 6
+  );
+
+  const replacementHeight = Math.max(
+    originalHeight,
+    fontSizeValue * 1.35
+  );
+
+  const replacement = new Textbox(
+    replacementText,
+    {
+      left,
+      top: top - Math.max(
+        0,
+        (replacementHeight - originalHeight) / 2
+      ),
+
+      width: replacementWidth,
+      height: replacementHeight,
+
+      fontFamily: style.fontFamily,
+      fontSize: fontSizeValue,
+      fontWeight: style.fontWeight,
+
+      fill: style.textColor,
+      textAlign: style.alignment,
+
+      lineHeight: 1.1,
+
+      padding: 0,
+
+      backgroundColor: "rgba(0,0,0,0)",
+
+      editable: true,
+      selectable: true,
+      evented: true,
+
+      splitByGrapheme: true,
+
+      data: {
+        type: "annotation",
+        isReplacement: true,
+        originalText: region.data.recognisedText || ""
+      }
+    }
+  );
+
+  editor.remove(region);
+
+  editor.add(background);
+  editor.add(replacement);
+
+  editor.setActiveObject(replacement);
 
   correctionPanel.style.display = "none";
 
-  editor.discardActiveObject();
   editor.renderAll();
+
+  selectedObject = replacement;
 
   clearSelection();
 
-  updateStatus(
-    `${correctionRecords.length} correction record(s) saved`
-  );
+  editor.setActiveObject(replacement);
 
-  showToast("Correction record saved below the receipt.");
+  updateStatus("Replacement applied to working copy.");
+
+  showToast("Replacement applied successfully.");
 
   saveHistory();
 }
@@ -1439,55 +1507,14 @@ function createExportCanvas() {
   const source = createDocumentExportCanvas();
 
   const gap = 65;
-  const bottomPadding = 45;
-
-  const headingHeight = 55;
-  const recordHeadingHeight = 55;
-
-  const recordLineHeight = 24;
-  const recordPadding = 20;
-
-  const recordWidth = source.width - 80;
-
-  const scale = Math.min(1, recordWidth / 700);
-
-  const fontSize = Math.max(12, 15 * scale);
-  const smallFontSize = Math.max(10, 12 * scale);
-
-  const recordsHeight = correctionRecords.length
-    ? recordHeadingHeight +
-      correctionRecords.reduce((total, record) => {
-        const originalLines = wrapText(
-          record.originalText,
-          65
-        );
-
-        const correctedLines = wrapText(
-          record.correctedText,
-          65
-        );
-
-        return total +
-          recordPadding +
-          28 +
-          originalLines.length * recordLineHeight +
-          12 +
-          correctedLines.length * recordLineHeight +
-          12;
-      }, 0)
-    : 0;
-
-  const finalHeight =
-    source.height +
-    gap +
-    headingHeight +
-    recordsHeight +
-    bottomPadding;
+  const labelHeight = 70;
+  const bottomPadding = 30;
 
   const finalCanvas = document.createElement("canvas");
 
   finalCanvas.width = source.width;
-  finalCanvas.height = finalHeight;
+  finalCanvas.height =
+    source.height + gap + labelHeight + bottomPadding;
 
   const context = finalCanvas.getContext("2d");
 
@@ -1500,12 +1527,12 @@ function createExportCanvas() {
     finalCanvas.height
   );
 
-  // The receipt remains above the correction section.
   context.drawImage(source, 0, 0);
 
-  let y = source.height + gap;
+  const y = source.height + gap;
 
   context.fillStyle = "#777184";
+
   context.fillRect(
     source.width * 0.25,
     y,
@@ -1513,150 +1540,18 @@ function createExportCanvas() {
     1
   );
 
-  y += 30;
-
   context.fillStyle = "#542078";
-  context.font = `bold ${fontSize}px Arial`;
+
+  context.font = "bold 18px Arial";
   context.textAlign = "center";
 
   context.fillText(
     "EDITED COPY",
     source.width / 2,
-    y
+    y + 35
   );
 
-  y += 35;
-
-  if (correctionRecords.length) {
-    context.textAlign = "left";
-
-    context.fillStyle = "#542078";
-    context.font = `bold ${fontSize}px Arial`;
-
-    context.fillText(
-      "CORRECTION RECORD",
-      40,
-      y
-    );
-
-    y += 25;
-
-    correctionRecords.forEach((record, index) => {
-      y += recordPadding;
-
-      context.fillStyle = "#e6e0ef";
-      context.fillRect(
-        40,
-        y - 16,
-        source.width - 80,
-        1
-      );
-
-      context.fillStyle = "#542078";
-      context.font = `bold ${smallFontSize}px Arial`;
-
-      context.fillText(
-        `Correction ${index + 1}`,
-        40,
-        y
-      );
-
-      y += 25;
-
-      context.fillStyle = "#555555";
-      context.font = `${smallFontSize}px Arial`;
-
-      context.fillText(
-        "Original recognised text:",
-        40,
-        y
-      );
-
-      y += 20;
-
-      context.fillStyle = "#333333";
-      context.font = `${smallFontSize}px Arial`;
-
-      const originalLines = wrapText(
-        record.originalText,
-        65
-      );
-
-      originalLines.forEach(line => {
-        context.fillText(line, 40, y);
-        y += recordLineHeight;
-      });
-
-      y += 5;
-
-      context.fillStyle = "#555555";
-      context.font = `${smallFontSize}px Arial`;
-
-      context.fillText(
-        "Corrected text:",
-        40,
-        y
-      );
-
-      y += 20;
-
-      context.fillStyle = "#542078";
-      context.font = `bold ${smallFontSize}px Arial`;
-
-      const correctedLines = wrapText(
-        record.correctedText,
-        65
-      );
-
-      correctedLines.forEach(line => {
-        context.fillText(line, 40, y);
-        y += recordLineHeight;
-      });
-
-      y += 5;
-
-      context.fillStyle = "#777777";
-      context.font = `${Math.max(9, smallFontSize - 2)}px Arial`;
-
-      context.fillText(
-        `Recorded: ${record.createdAt}`,
-        40,
-        y
-      );
-
-      y += 10;
-    });
-  }
-
   return finalCanvas;
-}
-
-/* =========================================================
-   TEXT WRAPPING
-   ========================================================= */
-
-function wrapText(text, maxCharacters = 65) {
-  const words = safeText(text).split(/\s+/);
-
-  const lines = [];
-  let line = "";
-
-  words.forEach(word => {
-    const test = line ? `${line} ${word}` : word;
-
-    if (test.length > maxCharacters && line) {
-      lines.push(line);
-      line = word;
-    } else {
-      line = test;
-    }
-  });
-
-  if (line) {
-    lines.push(line);
-  }
-
-  return lines.length ? lines : [""];
 }
 
 /* =========================================================
@@ -1864,5 +1759,5 @@ if (window.lucide) {
 updateStatus("Ready to upload a document.");
 
 console.log(
-  "Smart Receipt Editor Version 1.5 initialized."
+  "Smart Document Editor Version 1.6 initialized."
 );
